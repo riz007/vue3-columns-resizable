@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - main
+  pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   release:
@@ -11,19 +15,24 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Enable Corepack
         run: corepack enable
 
       - name: Use Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: 'yarn'
 
       - name: Install dependencies
         run: yarn install --immutable
+
+      - name: Typecheck
+        run: yarn typecheck
 
       - name: Test
         run: yarn test --run
@@ -32,11 +41,13 @@ jobs:
         run: yarn build
 
       - name: Set up npm auth
+        if: github.event_name == 'push'
         run: echo "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}" > ~/.npmrc
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Publish to npm
+        if: github.event_name == 'push'
         run: |
           VERSION=$(node -p "require('./package.json').version")
           if npm view "vue3-columns-resizable@${VERSION}" version > /dev/null 2>&1; then

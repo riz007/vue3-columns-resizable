@@ -66,7 +66,7 @@ const onColumnResized = (event: CustomEvent) => {
   </div>
 </template>
 
-<style lang="scss" scoped>
+<style scoped>
 .container {
   width: 400px;
   margin-bottom: 20px;
