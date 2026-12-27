@@ -1,183 +1,212 @@
-import type { App } from 'vue';
+import type { App, Directive } from 'vue';
 
-interface ResizableState {
-  cleanup: () => void;
+const BAR_WIDTH = 8;
+
+interface Instance {
+  sync: () => void;
+  destroy: () => void;
 }
 
-// Track per-element teardown so listeners, observers and injected DOM can be
-// removed on unmount.
-const stateMap = new WeakMap<HTMLElement, ResizableState>();
+const instances = new WeakMap<HTMLElement, Instance>();
 
-function setup(el: HTMLElement): (() => void) | void {
-  // Guard against SSR / non-DOM environments.
-  if (typeof document === 'undefined') return;
+// One <th> per column: the lowest one when the header has several rows.
+function getColumnHeaders(table: HTMLTableElement): HTMLElement[] {
+  const rows = Array.from(table.tHead?.rows ?? []);
+  const taken = rows.map(() => new Set<number>());
+  const columns: HTMLElement[] = [];
 
-  const nodeName = el.nodeName;
-  if (!['TABLE', 'THEAD'].includes(nodeName)) return;
-
-  const table = nodeName === 'TABLE' ? el : (el.parentElement as HTMLElement | null);
-  if (!table) return;
-
-  const thead = table.querySelector('thead');
-  const ths = Array.from(thead?.querySelectorAll('th') ?? []);
-  if (ths.length === 0) return;
-
-  table.style.position = 'relative';
-
-  const resizeContainer = document.createElement('div');
-  resizeContainer.className = 'vue3-columns-resizable';
-  resizeContainer.style.position = 'relative';
-  table.parentElement?.insertBefore(resizeContainer, table);
-
-  let moving = false;
-  let movingIndex = 0;
-  let widthsFixed = false;
-
-  // One draggable bar per column boundary (every column except the last).
-  const bars: HTMLElement[] = [];
-  ths.forEach((_, index) => {
-    if (index + 1 >= ths.length) return;
-
-    const bar = document.createElement('div');
-    bar.className = 'columns-resize-bar';
-    bar.style.position = 'absolute';
-    bar.style.top = '0';
-    bar.style.width = '8px';
-    bar.style.cursor = 'col-resize';
-    bar.style.zIndex = '1';
-
-    bar.addEventListener('mousedown', () => {
-      moving = true;
-      movingIndex = index;
-      document.body.style.cursor = 'col-resize';
-      document.body.style.userSelect = 'none';
-    });
-
-    bars[index] = bar;
-    resizeContainer.appendChild(bar);
+  rows.forEach((row, rowIndex) => {
+    let column = 0;
+    for (const cell of Array.from(row.cells)) {
+      while (taken[rowIndex]?.has(column)) column++;
+      const rowSpan = cell.rowSpan || rows.length;
+      for (let c = column; c < column + cell.colSpan; c++) {
+        for (let r = rowIndex; r < rowIndex + rowSpan; r++) taken[r]?.add(c);
+        if (cell.nodeName === 'TH') columns[c] = cell;
+      }
+      column += cell.colSpan;
+    }
   });
 
-  const cutPx = (value: string): number => parseFloat(value) || 0;
+  return [...new Set(columns.filter(Boolean))];
+}
 
-  // Measure the rendered table and (re)position the bars. Safe to call
-  // repeatedly: it only pins column widths once a real layout is available,
-  // and does nothing mid-drag.
+function offsetLeftWithin(cell: HTMLElement, table: HTMLElement): number {
+  let left = 0;
+  let node: HTMLElement | null = cell;
+  while (node && node !== table) {
+    left += node.offsetLeft;
+    node = node.offsetParent as HTMLElement | null;
+  }
+  return left;
+}
+
+function setWidth(th: HTMLElement, width: number) {
+  // offsetWidth includes padding, so without border-box every write grows the cell.
+  th.style.boxSizing = 'border-box';
+  th.style.width = `${width}px`;
+}
+
+function create(el: HTMLElement): Instance | undefined {
+  if (el.nodeName !== 'TABLE' && el.nodeName !== 'THEAD') return;
+
+  const table = el.closest('table');
+  if (!table) return;
+
+  if (getComputedStyle(table).position === 'static') {
+    table.style.position = 'relative';
+  }
+
+  const container = document.createElement('div');
+  container.className = 'vue3-columns-resizable';
+  container.style.cssText = 'position:relative;flex:none;width:0;height:0';
+
+  const pinned = new WeakSet<HTMLElement>();
+  let ths: HTMLElement[] = [];
+  let bars: HTMLElement[] = [];
+
+  const isRtl = () => getComputedStyle(table).direction === 'rtl';
+
+  const pinWidths = (cells: HTMLElement[]) => {
+    const widths = cells.map((th) => th.offsetWidth);
+    cells.forEach((th, i) => {
+      setWidth(th, widths[i]!);
+      pinned.add(th);
+    });
+  };
+
   const layout = () => {
-    if (moving) return;
-
-    const tableWidth = table.offsetWidth;
-    const barHeight = nodeName === 'TABLE' ? table.offsetHeight : thead?.offsetHeight ?? 0;
-
-    // Nothing has been laid out yet (styles not applied, table hidden, async
-    // content still pending). Bail — the ResizeObserver will call us again
-    // once the table has real dimensions.
-    if (tableWidth === 0 || barHeight === 0) return;
-
-    resizeContainer.style.width = `${tableWidth}px`;
-
-    // Pin each column to its rendered width once, so dragging redistributes
-    // pixels instead of fighting the browser's automatic table layout.
-    if (!widthsFixed) {
-      ths.forEach((th) => {
-        th.style.width = `${th.offsetWidth}px`;
-      });
-      widthsFixed = true;
+    const target = el === table ? table : table.tHead;
+    if (!target || !table.offsetWidth || !target.offsetHeight) {
+      container.remove();
+      return;
     }
+    if (container.nextSibling !== table) table.before(container);
 
-    ths.forEach((_, index) => {
-      const bar = bars[index];
-      const nextTh = ths[index + 1];
-      if (!bar || !nextTh) return;
-      bar.style.height = `${barHeight}px`;
-      bar.style.left = `${nextTh.offsetLeft - 4}px`;
+    pinWidths(ths.filter((th) => !pinned.has(th)));
+
+    const rtl = isRtl();
+    const height = target.offsetHeight;
+    const left = table.offsetLeft - container.offsetLeft - BAR_WIDTH / 2;
+    const top =
+      table.offsetTop -
+      container.offsetTop +
+      (target === table ? 0 : target.offsetTop);
+    const edges = bars.map((_, i) => {
+      const next = ths[i + 1]!;
+      return offsetLeftWithin(next, table) + (rtl ? next.offsetWidth : 0);
+    });
+
+    bars.forEach((bar, i) => {
+      bar.style.left = `${left + edges[i]!}px`;
+      bar.style.top = `${top}px`;
+      bar.style.height = `${height}px`;
     });
   };
 
-  const onMouseUp = () => {
-    if (!moving) return;
+  const startResize = (bar: HTMLElement, index: number, down: PointerEvent) => {
+    if (down.button !== 0 || !down.isPrimary) return;
 
-    moving = false;
-    document.body.style.cursor = '';
-    document.body.style.userSelect = '';
+    const th = ths[index]!;
+    const nextTh = ths[index + 1]!;
+    pinWidths(ths);
 
-    // Snap bars back to the final column boundaries.
-    ths.forEach((th, index) => {
-      const bar = bars[index];
-      const nextTh = ths[index + 1];
-      th.style.width = `${th.offsetWidth}px`;
-      if (bar && nextTh) bar.style.left = `${nextTh.offsetLeft - 4}px`;
-    });
-  };
+    const direction = isRtl() ? -1 : 1;
+    const startWidth = th.offsetWidth;
+    const total = startWidth + nextTh.offsetWidth;
 
-  const handleResize = (e: MouseEvent) => {
-    if (!moving) return;
+    const onMove = (move: PointerEvent) => {
+      const delta = (move.clientX - down.clientX) * direction;
+      let width = Math.min(Math.max(startWidth + delta, 0), total);
+      setWidth(th, width);
+      setWidth(nextTh, total - width);
 
-    const th = ths[movingIndex];
-    const nextTh = ths[movingIndex + 1];
-    const bar = bars[movingIndex];
-    if (!th || !nextTh || !bar) return;
+      // Cells cannot shrink below their content, so settle on what was rendered.
+      const min = th.offsetWidth;
+      const nextMin = nextTh.offsetWidth;
+      if (min > width + 1) width = Math.min(min, total);
+      else if (nextMin > total - width + 1) width = Math.max(total - nextMin, 0);
+      setWidth(th, width);
+      setWidth(nextTh, total - width);
+      layout();
 
-    const delta = e.movementX;
-    const newThWidth = cutPx(th.style.width) + delta;
-    const newNextThWidth = cutPx(nextTh.style.width) - delta;
+      el.dispatchEvent(
+        new CustomEvent('column-resized', {
+          detail: {
+            index,
+            width,
+            nextIndex: index + 1,
+            nextWidth: total - width,
+          },
+          bubbles: true,
+        })
+      );
+    };
 
-    th.style.width = `${newThWidth}px`;
-    nextTh.style.width = `${newNextThWidth}px`;
-    bar.style.left = `${nextTh.offsetLeft - 4 + delta}px`;
-
-    // Emit event from the root element where the directive is applied.
-    el.dispatchEvent(
-      new CustomEvent('column-resized', {
-        detail: {
-          index: movingIndex,
-          width: newThWidth,
-          nextIndex: movingIndex + 1,
-          nextWidth: newNextThWidth,
-        },
-        bubbles: true,
-      }),
+    bar.setPointerCapture(down.pointerId);
+    bar.addEventListener('pointermove', onMove);
+    bar.addEventListener(
+      'lostpointercapture',
+      () => bar.removeEventListener('pointermove', onMove),
+      { once: true }
     );
   };
 
-  document.addEventListener('mouseup', onMouseUp);
-  resizeContainer.addEventListener('mousemove', handleResize);
-  table.addEventListener('mousemove', handleResize);
+  const createBar = (index: number) => {
+    const bar = document.createElement('div');
+    bar.className = 'columns-resize-bar';
+    bar.style.cssText = `position:absolute;width:${BAR_WIDTH}px;cursor:col-resize;z-index:1;touch-action:none;user-select:none;-webkit-user-select:none`;
+    bar.addEventListener('pointerdown', (e) => startResize(bar, index, e));
+    return bar;
+  };
 
-  // The initial positioning must wait for the browser to lay the table out.
-  // Running synchronously in `mounted` reads zero/stale offsets — that is why
-  // bars used to be invisible (height 0) until a parent `:key` forced a
-  // remount. A double rAF ensures a completed layout pass first.
-  let rafId = requestAnimationFrame(() => {
-    rafId = requestAnimationFrame(layout);
-  });
-
-  // Keep bars aligned as the table's size changes afterwards: a Vuetify data
-  // table populating rows, responsive breakpoints, fonts loading, etc.
+  // jsdom has no ResizeObserver.
   const resizeObserver =
-    typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => layout()) : null;
-  resizeObserver?.observe(table);
+    typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(layout);
 
-  return () => {
-    cancelAnimationFrame(rafId);
-    resizeObserver?.disconnect();
-    document.removeEventListener('mouseup', onMouseUp);
-    resizeContainer.removeEventListener('mousemove', handleResize);
-    table.removeEventListener('mousemove', handleResize);
-    resizeContainer.remove();
+  const sync = () => {
+    const current = getColumnHeaders(table);
+    const changed =
+      current.length !== ths.length || current.some((th, i) => th !== ths[i]);
+
+    if (changed) {
+      ths = current;
+      bars = ths.slice(1).map((_, i) => createBar(i));
+      container.replaceChildren(...bars);
+      resizeObserver?.disconnect();
+      [table, ...ths].forEach((node) => resizeObserver?.observe(node));
+    }
+    layout();
+  };
+
+  const mutationObserver = new MutationObserver(sync);
+  mutationObserver.observe(table, { childList: true, subtree: true });
+  resizeObserver?.observe(table);
+  sync();
+
+  return {
+    sync,
+    destroy() {
+      mutationObserver.disconnect();
+      resizeObserver?.disconnect();
+      container.remove();
+    },
   };
 }
 
-const columnsResizableDirective = {
-  mounted(el: HTMLElement) {
-    const cleanup = setup(el);
-    if (cleanup) stateMap.set(el, { cleanup });
+const columnsResizableDirective: Directive<HTMLElement> = {
+  mounted(el) {
+    const instance = create(el);
+    if (instance) instances.set(el, instance);
   },
 
-  unmounted(el: HTMLElement) {
-    const state = stateMap.get(el);
-    if (!state) return;
-    state.cleanup();
-    stateMap.delete(el);
+  updated(el) {
+    instances.get(el)?.sync();
+  },
+
+  unmounted(el) {
+    instances.get(el)?.destroy();
+    instances.delete(el);
   },
 };
 

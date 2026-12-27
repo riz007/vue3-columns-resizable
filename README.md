@@ -16,6 +16,8 @@ yarn add vue3-columns-resizable
 npm install vue3-columns-resizable
 ```
 
+Vue 3 is a peer dependency, so the package uses the copy already in your app.
+
 ## 🚀 Quick Start
 ```typescript
 // main.ts or entry file
@@ -31,9 +33,11 @@ app.mount('#app')
 ## 🧩 Usage
 You can use the v-columns-resizable directive on either:
 
-`<table>` — to apply resizing globally
+`<table>` — drag handles span the full height of the table
 
-`<thead>` — to apply resizing only on header
+`<thead>` — drag handles span the header only
+
+The directive needs one of these native elements. On a component whose root is something else (Vuetify's `<v-table>` renders a `<div>`), put it on the `<thead>` inside.
 
 ```vue
 <script setup>
@@ -82,7 +86,13 @@ function onColumnResized(event) {
 ## ⚙️ Advanced Notes
 - Widths are updated via inline style.width in pixels.
 
-- There is no min-width restriction enforced by default. You may enforce it manually.
+- Columns never go below zero width, and the browser keeps cells at least as wide as their content unless the table uses `table-layout: fixed`. Set your own `min-width` if you need more.
+
+- Handles follow the table when columns are added, removed or reordered, or when the table is resized or hidden. No `:key` workaround is needed.
+
+- With a multi-row header, the handles act on the lowest `<th>` of each column.
+
+- Mouse, touch and pen are supported, as are right-to-left tables.
 
 - You can listen to column-resized to persist layout changes, e.g., save to localStorage or backend.
 

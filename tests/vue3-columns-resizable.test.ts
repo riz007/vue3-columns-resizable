@@ -1,86 +1,169 @@
-import { mount } from '@vue/test-utils';
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, nextTick, ref, type App } from 'vue';
 import Plugin from '../src/plugins/vue3-columns-resizable';
 
-const Table = {
-  template: `
-    <table v-columns-resizable>
-      <thead>
-        <tr><th>Col1</th><th>Col2</th></tr>
-      </thead>
-    </table>
-  `,
-};
+const WIDTH = 100;
+const HEIGHT = 40;
 
-describe('vue3-columns-resizable', () => {
-  it('registers the directive and injects a resize container with a bar between columns', () => {
-    const wrapper = mount(Table, {
-      global: { plugins: [Plugin] },
-      attachTo: document.body,
-    });
+let app: App | undefined;
+let columns = ref<string[]>([]);
+let onResized = vi.fn();
 
-    expect(wrapper.html()).toContain('<table');
-    // The directive inserts a container as a sibling before the table...
-    expect(document.querySelector('.vue3-columns-resizable')).not.toBeNull();
-    // ...with one resize bar for the boundary between the two columns.
-    expect(document.querySelectorAll('.columns-resize-bar').length).toBe(1);
+function mount(
+  template = `
+    <table v-columns-resizable @column-resized="onResized">
+      <thead><tr><th v-for="c in columns" :key="c">{{ c }}</th></tr></thead>
+    </table>`
+) {
+  const root = document.body.appendChild(document.createElement('div'));
+  app = createApp(
+    defineComponent({ template, setup: () => ({ columns, onResized }) })
+  );
+  app.use(Plugin).mount(root);
+}
 
-    wrapper.unmount();
+const bars = () => [
+  ...document.querySelectorAll<HTMLElement>('.columns-resize-bar'),
+];
+const lefts = () => bars().map((bar) => bar.style.left);
+const widths = () =>
+  [...document.querySelectorAll('th')].map((th) => th.style.width);
+
+function pointer(type: string, clientX = 0, init: PointerEventInit = {}) {
+  return new PointerEvent(type, {
+    clientX,
+    pointerId: 1,
+    isPrimary: true,
+    ...init,
   });
+}
 
-  it('removes the injected container on unmount', () => {
-    const wrapper = mount(Table, {
-      global: { plugins: [Plugin] },
-      attachTo: document.body,
-    });
-    expect(document.querySelector('.vue3-columns-resizable')).not.toBeNull();
+function drag(index: number, delta: number) {
+  const bar = bars()[index]!;
+  bar.dispatchEvent(pointer('pointerdown', 0));
+  bar.dispatchEvent(pointer('pointermove', delta));
+  bar.dispatchEvent(pointer('lostpointercapture', delta));
+}
 
-    wrapper.unmount();
+beforeEach(() => {
+  columns = ref(['A', 'B', 'C']);
+  onResized = vi.fn();
+  Element.prototype.setPointerCapture = vi.fn();
 
-    expect(document.querySelector('.vue3-columns-resizable')).toBeNull();
+  // jsdom has no layout: lay cells out in a row, honouring inline widths.
+  const widthOf = (el: Element) =>
+    parseFloat((el as HTMLElement).style.width || String(WIDTH));
+  const proto = HTMLElement.prototype;
+  vi.spyOn(proto, 'offsetHeight', 'get').mockReturnValue(HEIGHT);
+  vi.spyOn(proto, 'offsetWidth', 'get').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.nodeName === 'TH' ? widthOf(this) : 3 * WIDTH;
+  });
+  vi.spyOn(proto, 'offsetLeft', 'get').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    if (this.nodeName !== 'TH') return 0;
+    const cells = [...this.parentElement!.children];
+    return cells
+      .slice(0, cells.indexOf(this))
+      .reduce((sum, cell) => sum + widthOf(cell), 0);
   });
 });
 
-// Regression guard: bars used to be measured synchronously in `mounted`, so in
-// async-rendered tables (e.g. Vuetify) they got height 0 and were invisible
-// until a parent `:key` forced a remount. Positioning must happen once the
-// table actually has dimensions (driven by rAF / ResizeObserver).
-describe('deferred layout', () => {
-  let resizeCallback: ResizeObserverCallback | null = null;
-  const originalResizeObserver = globalThis.ResizeObserver;
+afterEach(() => {
+  app?.unmount();
+  app = undefined;
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+});
 
-  beforeEach(() => {
-    resizeCallback = null;
-    globalThis.ResizeObserver = class {
-      constructor(cb: ResizeObserverCallback) {
-        resizeCallback = cb;
-      }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    } as unknown as typeof ResizeObserver;
-
-    // jsdom reports 0 for all geometry; pretend the table has been laid out.
-    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(300);
-    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(40);
-    vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockReturnValue(150);
+describe('v-columns-resizable', () => {
+  it('places a full-height bar on every column boundary', () => {
+    mount();
+    expect(lefts()).toEqual(['96px', '196px']);
+    expect(bars()[0]!.style.height).toBe(`${HEIGHT}px`);
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    globalThis.ResizeObserver = originalResizeObserver;
+  it('follows columns added and removed after mount', async () => {
+    columns.value = [];
+    mount();
+    expect(bars()).toHaveLength(0);
+
+    columns.value = ['A', 'B', 'C', 'D'];
+    await nextTick();
+    expect(lefts()).toEqual(['96px', '196px', '296px']);
+
+    columns.value = ['A', 'D'];
+    await nextTick();
+    expect(lefts()).toEqual(['96px']);
   });
 
-  it('gives bars a real height and position once the table has dimensions', () => {
-    mount(Table, { global: { plugins: [Plugin] }, attachTo: document.body });
+  it('uses leaf columns when the header is grouped', () => {
+    mount(`
+      <table v-columns-resizable>
+        <thead>
+          <tr><th rowspan="2">Id</th><th colspan="2">Name</th></tr>
+          <tr><th>First</th><th>Last</th></tr>
+        </thead>
+      </table>`);
+    expect(bars()).toHaveLength(2);
+  });
 
-    const bar = document.querySelector<HTMLElement>('.columns-resize-bar');
-    expect(bar).not.toBeNull();
+  it('moves width between neighbours and emits column-resized', () => {
+    mount();
+    drag(0, 30);
+    expect(widths()).toEqual(['130px', '70px', '100px']);
+    expect(lefts()).toEqual(['126px', '196px']);
+    expect(onResized.mock.lastCall![0].detail).toEqual({
+      index: 0,
+      width: 130,
+      nextIndex: 1,
+      nextWidth: 70,
+    });
+  });
 
-    // Simulate the table finishing layout — the ResizeObserver fires.
-    resizeCallback?.([], {} as ResizeObserver);
+  it('never produces a negative width', () => {
+    mount();
+    drag(0, 500);
+    expect(widths()).toEqual(['200px', '0px', '100px']);
+    drag(0, -500);
+    expect(widths()).toEqual(['0px', '200px', '100px']);
+  });
 
-    expect(bar!.style.height).toBe('40px');
-    expect(bar!.style.left).toBe('146px'); // offsetLeft (150) - 4
+  it('stops resizing once the pointer is released', () => {
+    mount();
+    drag(0, 30);
+    bars()[0]!.dispatchEvent(pointer('pointermove', 60));
+    expect(onResized).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores non-primary buttons', () => {
+    mount();
+    bars()[0]!.dispatchEvent(pointer('pointerdown', 0, { button: 2 }));
+    bars()[0]!.dispatchEvent(pointer('pointermove', 30));
+    expect(onResized).not.toHaveBeenCalled();
+  });
+
+  it('sizes cells as border-box so padding is not added on each write', () => {
+    mount();
+    expect(document.querySelector('th')!.style.boxSizing).toBe('border-box');
+  });
+
+  it('supports <thead> and ignores other elements', () => {
+    mount(`
+      <div v-columns-resizable>
+        <table>
+          <thead v-columns-resizable><tr><th>A</th><th>B</th></tr></thead>
+        </table>
+      </div>`);
+    expect(bars()).toHaveLength(1);
+  });
+
+  it('removes everything it added on unmount', () => {
+    mount();
+    app!.unmount();
+    app = undefined;
+    expect(document.querySelector('.vue3-columns-resizable')).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 {
   "name": "vue3-columns-resizable",
-  "version": "1.0.6",
+  "version": "1.1.0",
   "description": "Vue 3 directive to resize HTML table columns",
   "repository": {
     "type": "git",
@@ -10,8 +10,10 @@
     "url": "https://github.com/riz007/vue3-columns-resizable/issues"
   },
   "homepage": "https://github.com/riz007/vue3-columns-resizable#readme",
-  "main": "dist/vue3-columns-resizable.umd.js",
+  "main": "dist/vue3-columns-resizable.cjs",
   "module": "dist/vue3-columns-resizable.es.js",
+  "unpkg": "dist/vue3-columns-resizable.umd.js",
+  "jsdelivr": "dist/vue3-columns-resizable.umd.js",
   "types": "dist/types/index.d.ts",
   "files": [
     "dist"
@@ -19,13 +21,21 @@
   "type": "module",
   "exports": {
     ".": {
-      "import": "./dist/vue3-columns-resizable.es.js",
-      "require": "./dist/vue3-columns-resizable.umd.js"
+      "import": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./dist/vue3-columns-resizable.es.js"
+      },
+      "require": {
+        "types": "./dist/types/index.d.cts",
+        "default": "./dist/vue3-columns-resizable.cjs"
+      }
     }
   },
+  "sideEffects": false,
   "scripts": {
     "dev": "vite",
-    "build": "vite build && vue-tsc -p tsconfig.lib.json",
+    "typecheck": "vue-tsc -p tsconfig.app.json --noEmit && vue-tsc -p tsconfig.node.json",
+    "build": "vite build && vue-tsc -p tsconfig.lib.json && cp src/plugins/vue3-columns-resizable/index.d.cts dist/types/",
     "preview": "vite preview",
     "test": "vitest"
   },
@@ -49,22 +59,19 @@
     }
   ],
   "license": "MIT",
-  "packageManager": "yarn@4.10.3",
-  "dependencies": {
-    "vue": "3.5.39"
+  "packageManager": "yarn@4.19.0",
+  "peerDependencies": {
+    "vue": "^3.0.0"
   },
   "devDependencies": {
-    "@types/node": "26.0.1",
-    "@vitejs/plugin-vue": "6.0.7",
-    "@vue/compiler-dom": "3.5.39",
-    "@vue/server-renderer": "3.5.39",
-    "@vue/test-utils": "2.4.11",
-    "@vue/tsconfig": "0.8.1",
-    "jsdom": "29.1.1",
-    "sass-embedded": "1.100.0",
+    "@types/node": "26.6.12",
+    "@vitejs/plugin-vue": "6.1.2",
+    "@vue/tsconfig": "0.9.1",
+    "jsdom": "31.3.0",
     "typescript": "~5.9.3",
-    "vite": "7.3.6",
-    "vitest": "4.1.9",
-    "vue-tsc": "3.3.5"
+    "vite": "8.4.6",
+    "vitest": "5.1.2",
+    "vue": "3.5.48",
+    "vue-tsc": "3.4.4"
   }
 }

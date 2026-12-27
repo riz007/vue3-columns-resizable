@@ -1,25 +1,24 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
-import path from 'path';
 
-// https://vitejs.dev/config/
+const extensions: Record<string, string> = {
+  es: 'es.js',
+  umd: 'umd.js',
+  cjs: 'cjs',
+};
+
 export default defineConfig({
   plugins: [vue()],
   build: {
-    // This is a library build — don't copy the demo app's public assets into dist.
     copyPublicDir: false,
     lib: {
-      entry: path.resolve(__dirname, 'src/plugins/vue3-columns-resizable/index.ts'),
+      entry: fileURLToPath(
+        new URL('./src/plugins/vue3-columns-resizable/index.ts', import.meta.url)
+      ),
       name: 'Vue3ColumnsResizable',
-      fileName: (format) => `vue3-columns-resizable.${format}.js`,
-    },
-    rollupOptions: {
-      external: ['vue'],
-      output: {
-        globals: {
-          vue: 'Vue',
-        },
-      },
+      formats: ['es', 'umd', 'cjs'],
+      fileName: (format) => `vue3-columns-resizable.${extensions[format]}`,
     },
   },
 });
